@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.6.3 — 2026-12-08
+
+### Changed
+
+- Moved **Reopen tabs at startup** to **Settings → Appearance → Startup**.
+- Improved terminal responsiveness during heavy output, limited searches to 10,000 matches, and reduced disk writes while adjusting workspace zoom.
+- Updated the graphics, terminal, RDP, and database dependencies. Building Relay from source now requires Rust 1.95 or newer.
+
+### Fixed
+
+- Set the Windows taskbar icon directly on the main window and detached sessions so it no longer depends on which window has focus.
+- Restored system clipboard integration and preserved the terminal's accessible role after the graphics framework update.
+- Centered the reconnect and edit actions shown after connection failures.
+
+### Security
+
+- Remote terminal programs can write to the local clipboard via OSC 52 only when enabled in **Settings → Terminal**.
+- Relay asks for confirmation before shared-library changes can redirect a saved connection to a different host.
+- SSH password prompts accept requests from the OpenSSH process Relay started and wait for an interactive answer.
+- MySQL connection strings cannot disable certificate or hostname verification through URL flags. Windows SQL authentication now uses a patched random-number dependency.
+
+[Full changelog](https://github.com/nurlennart/relay/compare/v0.6.2...v0.6.3)
+
 ## 0.6.2 — 2026-11-17
 
 ### Changed
