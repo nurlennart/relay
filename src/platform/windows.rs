@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::MapWindowPoints},
+    System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::*,
 };
 
@@ -65,6 +66,29 @@ pub fn ssh_program() -> PathBuf {
 }
 
 impl Window {
+    /// Applies Relay's embedded icon to this window even when it has no focus.
+    pub fn set_taskbar_icon(self) {
+        // winresource's set_icon embeds the icon group at resource ID 1.
+        const RELAY_ICON: u16 = 1;
+        unsafe {
+            let module = GetModuleHandleW(std::ptr::null());
+            if module.is_null() {
+                return;
+            }
+            let icon = LoadImageW(
+                module,
+                RELAY_ICON as usize as *const u16,
+                IMAGE_ICON,
+                0,
+                0,
+                LR_DEFAULTSIZE | LR_SHARED,
+            );
+            if !icon.is_null() {
+                SendMessageW(self.hwnd(), WM_SETICON, ICON_BIG as usize, icon as LPARAM);
+            }
+        }
+    }
+
     /// Keeps the native caption and its controls in the workspace theme.
     pub fn set_theme(self, theme: crate::theme::Theme) {
         let colors = theme.colors();
@@ -265,28 +289,31 @@ pub(crate) fn clip(window: HWND, size: [i32; 2], holes: &[[i32; 4]]) -> Result<(
 pub fn find_window(title: &str, known: &[Window]) -> Option<Window> {
     struct Search {
         title: Vec<u16>,
+        text: Vec<u16>,
         known: Vec<HWND>,
         found: Option<HWND>,
     }
     unsafe extern "system" fn each(window: HWND, search: LPARAM) -> windows_sys::core::BOOL {
         let search = unsafe { &mut *(search as *mut Search) };
         let mut process = 0;
-        let mut text = [0u16; 512];
         unsafe {
             GetWindowThreadProcessId(window, &mut process);
-            let len = GetWindowTextW(window, text.as_mut_ptr(), text.len() as i32);
-            if process == std::process::id()
-                && text[..len.max(0) as usize] == search.title[..]
-                && !search.known.contains(&window)
-            {
+            if process != std::process::id() || search.known.contains(&window) {
+                return 1;
+            }
+            let len = GetWindowTextW(window, search.text.as_mut_ptr(), search.text.len() as i32);
+            if search.text[..len as usize] == search.title[..] {
                 search.found = Some(window);
                 return 0;
             }
         }
         1
     }
+    let title: Vec<_> = title.encode_utf16().collect();
     let mut search = Search {
-        title: title.encode_utf16().collect(),
+        // Leave room for one extra character and the terminator so a longer title cannot match.
+        text: vec![0; title.len() + 2],
+        title,
         known: known.iter().map(|w| w.hwnd()).collect(),
         found: None,
     };
@@ -404,6 +431,38 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_HOME, VK_NEXT, VK_PRIOR, VK_TAB};
+
+    #[test]
+    fn taskbar_icon_is_set_on_an_inactive_window_with_a_long_title() {
+        let title = format!("{} · Relay", "Connection".repeat(60));
+        let caption: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        unsafe {
+            let hwnd = CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                caption.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                400,
+                300,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            assert!(!hwnd.is_null());
+            let found = find_window(&title, &[]);
+            let icon = found.map(|window| {
+                window.set_taskbar_icon();
+                SendMessageW(hwnd, WM_GETICON, ICON_BIG as usize, 0)
+            });
+            DestroyWindow(hwnd);
+            assert_eq!(found.map(Window::hwnd), Some(hwnd));
+            assert_ne!(icon, Some(0), "Relay's embedded icon was not assigned");
+        }
+    }
+
     #[test]
     fn native_titlebar_switches_between_light_and_dark_themes() {
         unsafe {

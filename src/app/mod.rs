@@ -259,9 +259,14 @@ struct Palette {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let parent = platform::Window::of(cc);
+        #[cfg(windows)]
+        if let Some(parent) = parent {
+            parent.set_taskbar_icon();
+        }
         #[cfg(feature = "ui-check")]
         if std::env::var_os("RELAY_UI_CHECK").is_some() {
-            return ui_check::new(cc.egui_ctx.clone(), platform::Window::of(cc));
+            return ui_check::new(cc.egui_ctx.clone(), parent);
         }
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         let state_path = state::path();
@@ -275,7 +280,6 @@ impl App {
         }
         let path = model::data_path();
         let loaded = database::load_personal(&path);
-        let parent = platform::Window::of(cc);
         if let Some(parent) = parent {
             parent.set_theme(theme::current(&cc.egui_ctx));
             platform::install_shortcuts(parent, cc.egui_ctx.clone());
