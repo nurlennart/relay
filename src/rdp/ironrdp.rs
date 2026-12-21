@@ -450,7 +450,7 @@ impl RdpClient {
         let Some(texture) = &self.texture else {
             return;
         };
-        let view = frame::View::fit(rect, texture.size());
+        let view = frame::View::fit(rect, texture.resolution());
         painter.image(
             texture.id(),
             view.rect,

@@ -92,7 +92,7 @@ impl Drop for Window {
 mod extended {
     use windows::{
         Win32::System::Variant::VARIANT,
-        core::{HRESULT, IUnknown, IUnknown_Vtbl, interface},
+        core::{HRESULT, IUnknown, interface},
     };
     /// Settings that apply before connecting, such as the initial display scale.
     #[interface("302D8188-0052-4807-806A-362B628F9AC5")]
@@ -190,7 +190,7 @@ impl IDispatch_Impl for Sink_Impl {
                 let detail = args
                     .iter()
                     .find_map(|v| BSTR::try_from(v).ok())
-                    .map(|s| s.to_string())
+                    .map(|s| s.display().to_string())
                     .unwrap_or_default();
                 state.error = Some(if state.leaving {
                     "Disconnected.".into()
@@ -530,8 +530,8 @@ impl RdpClient {
             ("DesktopScaleFactor", scale),
             ("DeviceScaleFactor", device_scale(scale)),
         ] {
-            let name = BSTR::from(name);
-            unsafe { settings.put_Property(name.as_ptr(), &VARIANT::from(value)) }
+            let property = BSTR::from(name);
+            unsafe { settings.put_Property(property.as_ptr(), &VARIANT::from(value)) }
                 .ok()
                 .map_err(|e| format!("Cannot set RDP {name}: {e}"))?;
         }
@@ -1032,9 +1032,7 @@ mod tests {
         );
         let transport = property(&client.client, "TransportSettings2").unwrap();
         assert_eq!(
-            BSTR::try_from(&get(&transport, "GatewayHostname"))
-                .unwrap()
-                .to_string(),
+            BSTR::try_from(&get(&transport, "GatewayHostname")).unwrap(),
             "gw.example.com"
         );
         assert_eq!(
@@ -1055,8 +1053,8 @@ mod tests {
         let settings: IMsRdpExtendedSettings = client.client.cast().unwrap();
         for (name, expected) in [("DesktopScaleFactor", 150), ("DeviceScaleFactor", 140)] {
             let mut value = VARIANT::default();
-            let name = BSTR::from(name);
-            unsafe { settings.get_Property(name.as_ptr(), &mut value) }
+            let property = BSTR::from(name);
+            unsafe { settings.get_Property(property.as_ptr(), &mut value) }
                 .ok()
                 .unwrap();
             assert_eq!(u32::try_from(&value).unwrap(), expected, "{name}");

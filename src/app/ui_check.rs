@@ -525,10 +525,9 @@ pub fn capture(ctx: &egui::Context) {
     };
     if FRAMES.fetch_add(1, Ordering::Relaxed) == frame {
         ctx.request_screenshot(move |image| {
-            let pixels: Vec<_> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
             image::save_buffer(
                 &path,
-                &pixels,
+                image.as_raw(),
                 image.width() as u32,
                 image.height() as u32,
                 image::ColorType::Rgba8,

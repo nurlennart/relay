@@ -346,7 +346,7 @@ impl VncClient {
         let Some(texture) = &self.texture else {
             return;
         };
-        let view = frame::View::fit(rect, texture.size());
+        let view = frame::View::fit(rect, texture.resolution());
         let whole = egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.));
         painter.image(texture.id(), view.rect, whole, egui::Color32::WHITE);
         if let (Some(at), false) = (response.hover_pos(), view_only) {
@@ -358,7 +358,7 @@ impl VncClient {
                     // The pointer scales with the desktop, as if it were part of the picture.
                     let origin = view.local([0., 0.]);
                     let spot = view.local(hotspot.map(f32::from)) - origin;
-                    let size = view.local(texture.size().map(|v| v as f32)) - origin;
+                    let size = view.local(texture.resolution().map(|v| v as f32)) - origin;
                     let shape = egui::Rect::from_min_size(at - spot, size);
                     ui.painter()
                         .image(texture.id(), shape, whole, egui::Color32::WHITE);
