@@ -69,16 +69,13 @@ fn ssh_config(text: &str, home: &str, existing: &[Connection]) -> Result<Import,
             _ => {}
         }
     }
-    let aliases: Vec<String> = blocks
+    let mut seen = std::collections::HashSet::new();
+    let aliases = blocks
         .iter()
         .flat_map(|b| &b.patterns)
         .filter(|p| !p.contains(['*', '?', '!']))
-        .fold(vec![], |mut aliases, alias| {
-            if !aliases.contains(alias) {
-                aliases.push(alias.clone());
-            }
-            aliases
-        });
+        .filter(|alias| seen.insert(alias.as_str()))
+        .cloned();
     for alias in aliases {
         let matching: Vec<&(String, String)> = blocks
             .iter()
@@ -222,6 +219,7 @@ pub fn rdp_files(files: &[(String, Vec<u8>)], existing: &[Connection]) -> Result
         let mut size = (None, None);
         let mut dynamic = true;
         let mut gateway_used = true;
+        let mut server_port = None;
         for line in text.lines() {
             let mut parts = line.trim().splitn(3, ':');
             let (Some(key), Some(_kind), Some(value)) = (parts.next(), parts.next(), parts.next())
@@ -242,7 +240,7 @@ pub fn rdp_files(files: &[(String, Vec<u8>)], existing: &[Connection]) -> Result
                 }
                 "server port" => {
                     if let Some(port) = number.and_then(|n| u16::try_from(n).ok()) {
-                        c.port = port;
+                        server_port = Some(port);
                     }
                 }
                 "username" => c.username = value.trim().into(),
@@ -275,6 +273,7 @@ pub fn rdp_files(files: &[(String, Vec<u8>)], existing: &[Connection]) -> Result
                 _ => {}
             }
         }
+        c.port = server_port.unwrap_or(c.port);
         if !gateway_used {
             c.rdp.gateway.clear();
         }
@@ -395,7 +394,7 @@ Host bad
         for unit in file.encode_utf16() {
             utf16.extend(unit.to_le_bytes());
         }
-        let plain = "full address:s:[2001:db8::7]\nusername:s:bob\ngatewayhostname:s:unused\n\
+        let plain = "server port:i:3391\nfull address:s:[2001:db8::7]\nusername:s:bob\ngatewayhostname:s:unused\n\
             gatewayusagemethod:i:0\n";
         let files = [
             ("Office desk.rdp".to_string(), utf16),
@@ -418,7 +417,7 @@ Host bad
             }
         );
         let lab = &import.connections[1];
-        assert_eq!((lab.host.as_str(), lab.port), ("2001:db8::7", 3389));
+        assert_eq!((lab.host.as_str(), lab.port), ("2001:db8::7", 3391));
         assert!(
             lab.rdp.gateway.is_empty(),
             "usage method 0 means no gateway"

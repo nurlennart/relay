@@ -48,8 +48,13 @@ impl Import {
 }
 
 pub fn read(path: &Path, existing: &[Connection]) -> Result<Import, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    if bytes.len() > 10 * 1024 * 1024 {
+    use std::io::Read;
+    const LIMIT: usize = 10 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(LIMIT as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > LIMIT {
         return Err("CSV files must be smaller than 10 MB.".into());
     }
     let text = if bytes.starts_with(&[0xff, 0xfe]) {
@@ -144,7 +149,7 @@ fn identity(c: &Connection) -> String {
         format!("id:{}", id.to_lowercase())
     } else {
         format!(
-            "{}|{}|{}|{}|{}|{}",
+            "{}\0{}\0{}\0{}\0{}\0{}",
             c.protocol.label(),
             c.host.to_lowercase(),
             c.port,
@@ -182,6 +187,12 @@ fn parse(text: &str, existing: &[Connection], filename: String) -> Result<Import
     let group = index(&["foldername", "group"]);
     let favorite = index(&["favorite"]);
     let ip = index(&["connectionipaddress"]);
+    let columns = COLUMNS.map(|column| {
+        (
+            column,
+            headers.iter().position(|h| h.eq_ignore_ascii_case(column)),
+        )
+    });
     let mut result = Collector::new(existing, filename);
     for (i, row) in reader.records().enumerate() {
         let record = match row {
@@ -234,8 +245,8 @@ fn parse(text: &str, existing: &[Connection], filename: String) -> Result<Import
         if c.host.is_empty() {
             c.host = value(ip);
         }
-        for column in COLUMNS {
-            if let Some(idx) = headers.iter().position(|h| h.eq_ignore_ascii_case(column)) {
+        for (column, idx) in columns {
+            if let Some(idx) = idx {
                 c.metadata.insert(column.into(), value(Some(idx)));
             }
         }
@@ -255,23 +266,19 @@ pub fn export(path: &Path, connections: &[Connection]) -> Result<(), String> {
         .from_writer(vec![]);
     writer.write_record(COLUMNS).map_err(|e| e.to_string())?;
     for c in connections {
-        let mut values = c.metadata.clone();
-        for (key, value) in [
-            ("ConnectionName", c.name.clone()),
-            ("ConnectionDestination", c.host.clone()),
-            ("ConnectionPort", c.port.to_string()),
-            ("ConnectionProtocol", c.protocol.label().into()),
-            ("FolderName", c.group.clone()),
-            ("ConnectionDescription", c.notes.clone()),
-            ("Username", c.username.clone()),
-            ("Favorite", c.favorite.to_string()),
-        ] {
-            values.insert(key.into(), value);
-        }
-        let cells: Vec<_> = COLUMNS
-            .iter()
-            .map(|key| guard(values.get(*key).cloned().unwrap_or_default()))
-            .collect();
+        let cells = COLUMNS.into_iter().map(|key| {
+            guard(match key {
+                "ConnectionName" => c.name.clone(),
+                "ConnectionDestination" => c.host.clone(),
+                "ConnectionPort" => c.port.to_string(),
+                "ConnectionProtocol" => c.protocol.label().into(),
+                "FolderName" => c.group.clone(),
+                "ConnectionDescription" => c.notes.clone(),
+                "Username" => c.username.clone(),
+                "Favorite" => c.favorite.to_string(),
+                _ => c.metadata.get(key).cloned().unwrap_or_default(),
+            })
+        });
         writer.write_record(cells).map_err(|e| e.to_string())?;
     }
     let bytes = writer.into_inner().map_err(|e| e.to_string())?;
@@ -371,11 +378,13 @@ mod tests {
     #[test]
     fn quoted_fields_defaults_and_rejected_rows() {
         let text = "Name,Host,Protocol,Group\n\
+                    A|B,localhost,SSH,C\n\
+                    A,localhost,SSH,B|C\n\
             \"A, B\",localhost,SSH,Office\n\
             Bad,-host,RDP,Office\n\
             Other,localhost,Telnet,Office\n";
         let result = parse(text, &[], "test.csv".into()).unwrap();
-        assert_eq!(result.connections[0].name, "A, B");
+        assert_eq!(result.connections[2].name, "A, B");
         assert_eq!(result.connections[0].port, 22);
         assert_eq!(result.skipped.len(), 2);
     }

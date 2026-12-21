@@ -543,7 +543,7 @@ fn path_bar(ui: &mut egui::Ui, files: &mut Browser, key: u64) {
             let target = text.clone();
             files.view.path_edit = None;
             if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                files.navigate(&target);
+                files.navigate(target.trim());
             }
         }
         return;
@@ -1227,7 +1227,7 @@ fn row(
     // A double click opens a folder, and a file in the external editor.
     if response.double_clicked() && !renaming {
         if entry.dir {
-            files.navigate(name);
+            files.navigate(&path);
         } else if !entry.special {
             actions.push(Action::Edit(name.clone()));
         }
@@ -1485,7 +1485,7 @@ fn open(files: &mut Browser, chosen: &[String], actions: &mut Vec<Action>) {
     if let [name] = chosen
         && files.entries.iter().any(|e| &e.name == name && e.dir)
     {
-        files.navigate(name);
+        files.navigate(&sftp::join(&files.path, name));
     } else if !chosen.is_empty() {
         actions.push(Action::Download(chosen.to_vec()));
     }

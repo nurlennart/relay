@@ -31,11 +31,10 @@ impl Location {
             Self::Local(path) | Self::Sqlite(path) => path.display().to_string(),
             Self::Mssql(server) => {
                 let value = |keys: &[&str]| {
-                    server.connection.split(';').find_map(|part| {
-                        let (key, value) = part.split_once('=')?;
-                        keys.contains(&key.trim().to_ascii_lowercase().as_str())
-                            .then(|| value.trim().trim_matches(['"', '\'']).to_string())
-                    })
+                    ado_fields(&server.connection)
+                        .filter(|(key, _)| keys.iter().any(|k| key.eq_ignore_ascii_case(k)))
+                        .map(|(_, value)| value)
+                        .last()
                 };
                 let host = value(&[
                     "server",
@@ -44,7 +43,7 @@ impl Location {
                     "addr",
                     "network address",
                 ])
-                .map(|h| h.strip_prefix("tcp:").unwrap_or(&h).to_string());
+                .map(|h| h.strip_prefix("tcp:").unwrap_or(h));
                 let database = value(&["database", "initial catalog"]);
                 [host, database]
                     .into_iter()
@@ -390,20 +389,47 @@ async fn mssql_connect(config: &tiberius::Config) -> Result<tokio::net::TcpStrea
     Ok(tcp)
 }
 
+// Semicolons in quoted passwords must never become fields in the saved library label.
+fn ado_fields(mut rest: &str) -> impl Iterator<Item = (&str, &str)> {
+    std::iter::from_fn(move || {
+        let (key, tail) = rest
+            .trim_start_matches([';', ' ', '\t', '\r', '\n'])
+            .split_once('=')?;
+        let tail = tail.trim_start();
+        let value = match tail.chars().next() {
+            Some(open @ ('\'' | '"' | '{')) => {
+                let close = if open == '{' { '}' } else { open };
+                let mut end = 1;
+                loop {
+                    end += tail[end..].find(close)?;
+                    rest = &tail[end + 1..];
+                    if open == '{' || !rest.starts_with(close) {
+                        break &tail[1..end];
+                    }
+                    end += 2;
+                }
+            }
+            _ => {
+                let (value, next) = tail.split_once(';').unwrap_or((tail, ""));
+                rest = next;
+                value.trim_end()
+            }
+        };
+        Some((key.trim(), value))
+    })
+}
+
 /// What an ADO.NET connection string's Encrypt option asks for, if it has one. Relay's TLS
 /// setting decides; this only lets the dialog point out a disagreement.
 pub fn ado_encrypt(connection: &str) -> Option<bool> {
-    connection.split(';').find_map(|part| {
-        let (key, value) = part.split_once('=')?;
-        if !key.trim().eq_ignore_ascii_case("encrypt") {
-            return None;
-        }
-        match value.trim().to_ascii_lowercase().as_str() {
-            "true" | "yes" | "mandatory" | "strict" => Some(true),
-            "false" | "no" | "optional" => Some(false),
-            _ => None,
-        }
-    })
+    let (_, value) = ado_fields(connection)
+        .filter(|(key, _)| key.eq_ignore_ascii_case("encrypt"))
+        .last()?;
+    match value.to_ascii_lowercase().as_str() {
+        "true" | "yes" | "mandatory" | "strict" => Some(true),
+        "false" | "no" | "optional" => Some(false),
+        _ => None,
+    }
 }
 
 /// Explains why signing in to MSSQL failed. tiberius's errors carry the server's message or
@@ -614,6 +640,9 @@ mod tests {
     }
     #[test]
     fn library_details_name_the_place_but_never_the_password() {
+        let quoted = "Password='p'';Database=secret;Encrypt=false;';Server=db";
+        assert_eq!(Location::Mssql(server(quoted, true)).detail(), "db");
+        assert_eq!(ado_encrypt(quoted), None);
         let mssql = Location::Mssql(server(
             "Server=tcp:sql01\\SQLEXPRESS;Database=Relay;User ID=relay;Password=hunter2",
             true,

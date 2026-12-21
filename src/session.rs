@@ -373,6 +373,17 @@ impl Session {
         } else {
             connection.validate()?;
             if self.browsing {
+                if connection.protocol != Protocol::Ssh {
+                    return Err("Files can be browsed on SSH connections.".into());
+                }
+                if !connection.same_target(&self.connection)
+                    && self
+                        .files
+                        .as_ref()
+                        .is_some_and(|files| !files.edits.is_empty())
+                {
+                    return Err("The SSH target changed. Open a new file tab to keep existing edits on their original server.".into());
+                }
                 // A reconnected browser returns to the folder it showed.
                 let folder = self
                     .files
@@ -712,7 +723,7 @@ mod tests {
         c.host = "files.example".into();
         let mut session = Session::restored(c, true, eframe::egui::Context::default());
         assert_eq!(session.tab_state(), TabState::Waiting);
-        session.waiting = false;
+        assert!(session.resume().is_err());
         session.poll(None);
         assert!(session.files.is_none() && !session.has_desktop());
     }

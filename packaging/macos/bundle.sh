@@ -17,7 +17,9 @@ cp "$binary" "$app/Contents/MacOS/relay"
 cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
 sed "s/@VERSION@/$version/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
 
-iconset=$(mktemp -d)/Relay.iconset
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+iconset="$tmp/Relay.iconset"
 mkdir -p "$iconset"
 for size in 16 32 64 128 256; do
     sips -z $size $size "$root/assets/icon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null

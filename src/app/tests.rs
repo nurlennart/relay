@@ -633,6 +633,8 @@ fn quick_open_keeps_the_arrow_keys_choice_under_a_resting_pointer() {
     assert_eq!(app.quick_open.as_ref().unwrap().selected, 1);
 }
 
+const READ_INPUT: &str = if cfg!(windows) { "set /p line=" } else { "cat" };
+
 #[test]
 fn snippets_send_what_text_typed_in_the_same_frame_as_enter_selects() {
     let ctx = egui::Context::default();
@@ -646,9 +648,8 @@ fn snippets_send_what_text_typed_in_the_same_frame_as_enter_selects() {
     }
     let mut ssh = app.connections[0].clone();
     ssh.protocol = Protocol::Ssh;
-    // cat shows what the snippet types.
     app.sessions
-        .push(session::Session::scripted(ssh, "cat", ctx.clone()));
+        .push(session::Session::scripted(ssh, READ_INPUT, ctx.clone()));
     app.activate_session(0);
     app.palette = Some(Palette::default());
     let frame = |app: &mut App, events| {
@@ -2335,12 +2336,13 @@ fn shared_library_sync_waits_for_review() {
     app.recovery = None;
 
     sync(&mut app);
-    assert!(app.pending_sync.is_some());
+    assert!(app.covered());
     assert_eq!(app.connections.len(), 3);
     assert!(
         app.pending_sync
             .as_ref()
             .unwrap()
+            .0
             .connections
             .iter()
             .any(|c| c.name == "Delta" && c.host == "delta.example")
@@ -2392,10 +2394,16 @@ fn shared_library_sync_waits_for_review() {
     // Notes-only edits have no phishing surface and apply without a prompt.
     let mut notes = app.connections.clone();
     notes[1].notes = "rack 2".into();
-    save(poisoned.revision, notes);
+    let notes = save(poisoned.revision, notes);
     sync(&mut app);
     assert!(app.pending_sync.is_none());
     assert_eq!(app.connections[1].notes, "rack 2");
+    let mut shared = notes.connections;
+    shared[0].rdp.drives = true;
+    save(notes.revision, shared);
+    sync(&mut app);
+    assert!(!app.connections[0].rdp.drives);
+    assert!(app.pending_sync.is_some());
     let _ = std::fs::remove_file(&path);
 }
 
@@ -3234,8 +3242,11 @@ fn a_chosen_side_keeps_the_keyboard_and_a_click_moves_it() {
     let mut ssh = app.connections[0].clone();
     ssh.protocol = Protocol::Ssh;
     for _ in 0..2 {
-        app.sessions
-            .push(session::Session::scripted(ssh.clone(), "cat", ctx.clone()));
+        app.sessions.push(session::Session::scripted(
+            ssh.clone(),
+            READ_INPUT,
+            ctx.clone(),
+        ));
     }
     app.activate_session(0);
     app.sync_tabs();

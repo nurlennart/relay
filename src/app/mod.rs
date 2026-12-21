@@ -166,7 +166,7 @@ struct App {
     /// blocks saves. A new revision is held in `pending_sync` until the person reviews it.
     sync: Option<std::sync::mpsc::Receiver<Result<Option<database::Snapshot>, String>>>,
     /// Shared-library revision waiting for Apply / Keep current.
-    pending_sync: Option<database::Snapshot>,
+    pending_sync: Option<(database::Snapshot, Vec<String>)>,
     /// A shared-library revision the person already declined; do not prompt again until it moves.
     ignored_sync_revision: Option<i64>,
     /// When the shared library was last reloaded in the background.
@@ -641,7 +641,10 @@ impl App {
     /// Whether a dialog covers the workspace. Native RDP windows sit above GPU content, so
     /// they are hidden while this is true.
     fn covered(&self) -> bool {
-        self.quitting || !matches!(self.modal, Modal::None) || self.quick_open.is_some()
+        self.quitting
+            || !matches!(self.modal, Modal::None)
+            || self.quick_open.is_some()
+            || self.pending_sync.is_some()
     }
 
     fn persist(&mut self, next: Vec<Connection>) -> bool {
@@ -1005,7 +1008,7 @@ impl App {
         let Some(session) = self.sessions.get(index) else {
             return;
         };
-        if session.tab_state() == session::TabState::Open {
+        if session.tab_state() == session::TabState::Open || session.unsaved_edits() > 0 {
             self.modal = Modal::Close(index);
         } else {
             self.close_tab(index);
@@ -1117,8 +1120,11 @@ impl App {
     /// The saved connection belonging to this session, only in its own open library.
     fn saved_connection(&self, index: usize) -> Option<&Connection> {
         let session = &self.sessions[index];
-        (self.connections.iter())
-            .filter(|_| session.library == state::Library::of(&self.location))
+        if session.connection.id == 0 || session.library != state::Library::of(&self.location) {
+            return None;
+        }
+        self.connections
+            .iter()
             .find(|c| c.id == session.connection.id)
     }
 
@@ -1429,7 +1435,11 @@ impl eframe::App for App {
             self.notify("Wait for the library operation to finish before closing Relay.");
         }
         if ctx.input(|i| i.viewport().close_requested())
-            && (self.sessions.iter().any(|s| s.is_running()) || self.recovery.is_some())
+            && (self
+                .sessions
+                .iter()
+                .any(|s| s.is_running() || s.unsaved_edits() > 0)
+                || self.recovery.is_some())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.quitting = true;

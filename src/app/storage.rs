@@ -31,6 +31,7 @@ impl App {
         };
         match result {
             Ok(snapshot) => {
+                self.sync = None;
                 self.set_connections(snapshot.connections);
                 self.revision = snapshot.revision;
                 self.pending_sync = None;
@@ -48,6 +49,8 @@ impl App {
                         self.modal = Modal::None;
                     }
                     self.group = None;
+                    self.selected = None;
+                    self.marked.clear();
                     self.filter = Filter::All;
                     for form in [&mut self.db_mssql, &mut self.db_mysql] {
                         if !form.remember {
@@ -105,15 +108,16 @@ impl App {
                         && self.pending_sync.is_none()
                         && self.ignored_sync_revision != Some(snapshot.revision)
                     {
-                        if library_sync_changes(&self.connections, &snapshot.connections).is_empty()
-                        {
+                        let changes =
+                            library_sync_changes(&self.connections, &snapshot.connections);
+                        if changes.is_empty() {
                             // Notes/favorites-only: no phishing surface, apply quietly.
                             self.set_connections(snapshot.connections);
                             self.revision = snapshot.revision;
                             self.ignored_sync_revision = None;
                             self.forget_removed();
                         } else {
-                            self.pending_sync = Some(snapshot);
+                            self.pending_sync = Some((snapshot, changes));
                         }
                     }
                 }
@@ -150,7 +154,7 @@ impl App {
 
     /// Applies a reviewed shared-library revision.
     pub(super) fn apply_library_sync(&mut self) {
-        let Some(snapshot) = self.pending_sync.take() else {
+        let Some((snapshot, _)) = self.pending_sync.take() else {
             return;
         };
         self.set_connections(snapshot.connections);
@@ -162,7 +166,7 @@ impl App {
 
     /// Keeps the current list and suppresses prompts for this revision until it changes again.
     pub(super) fn dismiss_library_sync(&mut self) {
-        let Some(snapshot) = self.pending_sync.take() else {
+        let Some((snapshot, _)) = self.pending_sync.take() else {
             return;
         };
         self.ignored_sync_revision = Some(snapshot.revision);
@@ -312,12 +316,7 @@ impl App {
     pub(super) fn library_dialogs(&mut self, ctx: &egui::Context) {
         let colors = theme::palette(ctx);
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        if self.pending_sync.is_some() {
-            let changes = self
-                .pending_sync
-                .as_ref()
-                .map(|snapshot| library_sync_changes(&self.connections, &snapshot.connections))
-                .unwrap_or_default();
+        if let Some((_, changes)) = &self.pending_sync {
             let mut apply = false;
             let mut dismiss = false;
             dialog("library-sync", ctx).show(ctx, |ui| {
@@ -343,11 +342,7 @@ impl App {
                     .id_salt("library-sync-changes")
                     .auto_shrink([false, true])
                     .max_height((ctx.content_rect().height() - 320.).clamp(100., 280.))
-                    .show_rows(ui, row_height, changes.len().max(1), |ui, range| {
-                        if changes.is_empty() {
-                            ui.label("No host, user, jump, identity, forward, or gateway fields changed.");
-                            return;
-                        }
+                    .show_rows(ui, row_height, changes.len(), |ui, range| {
                         for line in &changes[range] {
                             ui.horizontal(|ui| {
                                 ui.set_min_height(row_height);
@@ -824,42 +819,38 @@ fn library_sync_changes(old: &[Connection], new: &[Connection]) -> Vec<String> {
 
 fn sensitive_connection_changes(prev: &Connection, next: &Connection) -> Vec<String> {
     let mut changes = Vec::new();
-    let note = |changes: &mut Vec<String>, label: &str, from: &str, to: &str| {
+    for (label, from, to) in [
+        ("name", prev.name.as_str(), next.name.as_str()),
+        ("host", &prev.host, &next.host),
+        ("protocol", prev.protocol.label(), next.protocol.label()),
+        ("user", &prev.username, &next.username),
+        ("jump", &prev.ssh.jump, &next.ssh.jump),
+        ("identity", &prev.ssh.identity, &next.ssh.identity),
+        ("forwards", &prev.ssh.forwards, &next.ssh.forwards),
+        ("gateway", &prev.rdp.gateway, &next.rdp.gateway),
+    ] {
         if from != to {
             changes.push(format!("{label} {from} → {to}"));
         }
-    };
-    note(&mut changes, "name", &prev.name, &next.name);
-    note(&mut changes, "host", &prev.host, &next.host);
+    }
     if prev.port != next.port {
         changes.push(format!("port {} → {}", prev.port, next.port));
     }
-    if prev.protocol != next.protocol {
-        changes.push(format!(
-            "protocol {} → {}",
-            prev.protocol.label(),
-            next.protocol.label()
-        ));
+    for (label, from, to) in [
+        ("RDP clipboard", prev.rdp.clipboard, next.rdp.clipboard),
+        ("drives", prev.rdp.drives, next.rdp.drives),
+        ("printers", prev.rdp.printers, next.rdp.printers),
+        ("smart cards", prev.rdp.smart_cards, next.rdp.smart_cards),
+        ("microphone", prev.rdp.microphone, next.rdp.microphone),
+        ("VNC clipboard", prev.vnc.clipboard, next.vnc.clipboard),
+        ("view only", prev.vnc.view_only, next.vnc.view_only),
+    ] {
+        if from != to {
+            changes.push(format!(
+                "{label} {}",
+                if to { "enabled" } else { "disabled" }
+            ));
+        }
     }
-    note(&mut changes, "user", &prev.username, &next.username);
-    note(&mut changes, "jump", &prev.ssh.jump, &next.ssh.jump);
-    note(
-        &mut changes,
-        "identity",
-        &prev.ssh.identity,
-        &next.ssh.identity,
-    );
-    note(
-        &mut changes,
-        "forwards",
-        &prev.ssh.forwards,
-        &next.ssh.forwards,
-    );
-    note(
-        &mut changes,
-        "gateway",
-        &prev.rdp.gateway,
-        &next.rdp.gateway,
-    );
     changes
 }

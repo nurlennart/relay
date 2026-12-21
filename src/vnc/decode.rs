@@ -282,7 +282,7 @@ impl Screen {
                 if out.len() >= limit {
                     return Err("the server sent an update larger than the screen".into());
                 }
-                out.reserve((out.len().max(4096)).min(limit - out.len()));
+                out.reserve_exact((out.len().max(4096)).min(limit - out.len()));
             }
             let (read, written) = (self.zlib.total_in(), self.zlib.total_out());
             let status = self
@@ -324,7 +324,7 @@ impl Screen {
                         self.fill(left, top, w, h, pixel);
                     }
                     2..=16 => {
-                        let palette = input.take(usize::from(kind) * 3)?.to_vec();
+                        let palette = input.take(usize::from(kind) * 3)?;
                         let bits = match kind {
                             2 => 1,
                             3 | 4 => 2,
@@ -346,16 +346,16 @@ impl Screen {
                     128 => {
                         let mut i = 0;
                         while i < w * h {
-                            let pixel = input.take(3)?.to_vec();
+                            let pixel = input.take(3)?;
                             let run = input.run()?;
                             for j in i..(i + run).min(w * h) {
-                                self.set(left + j % w, top + j / w, &pixel);
+                                self.set(left + j % w, top + j / w, pixel);
                             }
                             i += run;
                         }
                     }
                     130..=255 => {
-                        let palette = input.take(usize::from(kind - 128) * 3)?.to_vec();
+                        let palette = input.take(usize::from(kind - 128) * 3)?;
                         let mut i = 0;
                         while i < w * h {
                             let index = input.byte()?;

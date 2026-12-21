@@ -517,6 +517,7 @@ pub struct Browser {
     start: Option<String>,
     /// The folder last asked for, which Refresh asks for again while none has opened.
     requested: String,
+    remember_path: bool,
     /// The listing request whose answer is awaited; older answers are dropped.
     seq: u64,
     /// The item to select when the awaited listing arrives.
@@ -671,6 +672,7 @@ impl Browser {
             listing: None,
             start,
             requested: String::new(),
+            remember_path: false,
             seq: 0,
             land_on: None,
             next_id: 1,
@@ -753,13 +755,15 @@ impl Browser {
                 match result {
                     Ok((path, entries)) => {
                         if path != self.path {
+                            if self.remember_path {
+                                self.view.back.push(std::mem::take(&mut self.path));
+                            }
                             self.view.reset();
                             self.view.focus_requested = true;
                         }
                         self.path = path;
                         self.set_entries(entries);
-                        let names: BTreeSet<_> =
-                            self.entries.iter().map(|e| e.name.clone()).collect();
+                        let names: BTreeSet<_> = self.entries.iter().map(|e| &e.name).collect();
                         self.view.selected.retain(|n| names.contains(n));
                         if self
                             .view
@@ -783,7 +787,6 @@ impl Browser {
                         {
                             self.list(self.home.clone());
                         }
-                        self.view.back.pop();
                         self.error = Some(e);
                     }
                 }
@@ -886,7 +889,6 @@ impl Browser {
 
     /// Opens folder `path`, which may be relative to the current one.
     pub fn navigate(&mut self, path: &str) {
-        let path = path.trim();
         if path.is_empty() {
             return;
         }
@@ -899,14 +901,13 @@ impl Browser {
         } else {
             join(&self.path, path)
         };
-        if !self.path.is_empty() && target != self.path {
-            self.view.back.push(self.path.clone());
-        }
         self.list(target);
+        self.remember_path = !self.path.is_empty();
     }
 
     fn list(&mut self, path: String) {
         self.seq += 1;
+        self.remember_path = false;
         self.land_on = None;
         self.loading = true;
         let seq = self.seq;
@@ -916,6 +917,9 @@ impl Browser {
 
     /// Lists the current folder again, or, while none has opened, the one last asked for.
     pub fn refresh(&mut self) {
+        if self.loading && self.requested != self.path {
+            return;
+        }
         let path = if self.path.is_empty() {
             self.requested.clone()
         } else {
@@ -1833,6 +1837,24 @@ mod tests {
     }
 
     #[test]
+    fn refresh_does_not_cancel_navigation_or_erase_history() {
+        let mut browser = Browser::demo("/home", vec![]);
+        browser.navigate("docs ");
+        browser.refresh();
+        assert_eq!(browser.requested, "/home/docs ");
+        browser.apply(Event::Listing {
+            seq: browser.seq,
+            result: Ok((browser.requested.clone(), vec![])),
+        });
+        browser.refresh();
+        browser.apply(Event::Listing {
+            seq: browser.seq,
+            result: Err("offline".into()),
+        });
+        assert_eq!(browser.view.back, ["/home"]);
+    }
+
+    #[test]
     fn remote_paths_join_and_split() {
         assert_eq!(join("/", "etc"), "/etc");
         assert_eq!(join("/home/a", "b"), "/home/a/b");
@@ -2030,11 +2052,7 @@ mod tests {
     }
 
     /// A browser on a local sftp-server, opened on `folder`.
-    fn local_browser(folder: &Path) -> Option<Browser> {
-        let Some(server) = sftp_server() else {
-            eprintln!("skipping: no sftp-server installed");
-            return None;
-        };
+    fn local_browser(server: &Path, folder: &Path) -> Browser {
         let mut command = std::process::Command::new(server);
         command.current_dir(folder);
         let mut browser = Browser::local(command);
@@ -2042,7 +2060,7 @@ mod tests {
             b.ended() || (b.ready() && !b.loading)
         });
         assert!(browser.ready(), "{:?}", browser.status);
-        Some(browser)
+        browser
     }
 
     /// The names in local folder `dir`, sorted.
@@ -2061,12 +2079,11 @@ mod tests {
 
     #[test]
     fn browses_and_changes_a_real_server() {
+        let Some(server) = sftp_server() else { return };
         let root = scratch("ops");
         std::fs::create_dir(root.join("docs")).unwrap();
         std::fs::write(root.join("notes.txt"), "hello").unwrap();
-        let Some(mut browser) = local_browser(&root) else {
-            return;
-        };
+        let mut browser = local_browser(&server, &root);
         let canonical = root.canonicalize().unwrap().display().to_string();
         assert_eq!(browser.path, canonical);
         assert_eq!(names(&browser), ["docs", "notes.txt"]);
@@ -2131,7 +2148,7 @@ mod tests {
             if std::fs::read_dir(&home).is_ok() {
                 eprintln!("skipping: permissions do not apply to this user");
             } else {
-                let mut browser = local_browser(&home).unwrap();
+                let mut browser = local_browser(&server, &home);
                 let asked = browser.seq;
                 std::thread::sleep(Duration::from_millis(300));
                 browser.poll();
@@ -2155,6 +2172,7 @@ mod tests {
     #[test]
     fn listings_resolve_every_link() {
         use std::os::unix::fs::symlink;
+        let Some(server) = sftp_server() else { return };
         let root = scratch("links");
         std::fs::create_dir(root.join("folder")).unwrap();
         std::fs::write(root.join("file.txt"), "12345").unwrap();
@@ -2164,9 +2182,7 @@ mod tests {
             symlink(target, root.join(format!("link-{i:02}"))).unwrap();
         }
         symlink("missing", root.join("broken")).unwrap();
-        let Some(browser) = local_browser(&root) else {
-            return;
-        };
+        let browser = local_browser(&server, &root);
         let entry = |name: &str| browser.entries.iter().find(|e| e.name == name).unwrap();
         assert_eq!(browser.entries.len(), LOOKUPS * 2 + 3);
         for i in 0..LOOKUPS * 2 {
@@ -2183,6 +2199,7 @@ mod tests {
 
     #[test]
     fn transfers_stream_both_ways_and_refuse_to_overwrite() {
+        let Some(server) = sftp_server() else { return };
         let root = scratch("transfers");
         let remote = root.join("remote");
         let local = root.join("local");
@@ -2194,9 +2211,7 @@ mod tests {
             .collect();
         std::fs::write(remote.join("big.bin"), &big).unwrap();
         std::fs::write(remote.join("tree/inner/leaf.txt"), "leaf").unwrap();
-        let Some(mut browser) = local_browser(&remote) else {
-            return;
-        };
+        let mut browser = local_browser(&server, &remote);
 
         browser.download(&["big.bin".into(), "tree".into()], &local);
         wait(&mut browser, "the downloads", |b| b.active_transfers() == 0);
@@ -2300,20 +2315,19 @@ mod tests {
 
     #[test]
     fn cancelled_transfers_leave_nothing_behind() {
-        let root = scratch("cancel");
-        let local = root.join("local");
-        std::fs::create_dir_all(&local).unwrap();
         // Listing what to upload stops when cancelled, however large the tree.
         let cancelled = CancellationToken::new();
         cancelled.cancel();
         assert_eq!(
-            transfer::plan_upload(&root, "/up", &cancelled).err(),
+            transfer::plan_upload(Path::new("."), "/up", &cancelled).err(),
             Some(Failure::Cancelled)
         );
+        let Some(server) = sftp_server() else { return };
+        let root = scratch("cancel");
+        let local = root.join("local");
+        std::fs::create_dir_all(&local).unwrap();
         std::fs::write(root.join("huge.bin"), vec![1u8; 64 * 1024 * 1024]).unwrap();
-        let Some(mut browser) = local_browser(&root) else {
-            return;
-        };
+        let mut browser = local_browser(&server, &root);
         browser.download(&["huge.bin".into()], &local);
         let id = browser.transfers[0].id;
         wait(&mut browser, "the transfer to start", |b| {
@@ -2349,6 +2363,7 @@ mod tests {
 
     #[test]
     fn replacing_keeps_the_original_until_the_upload_is_complete() {
+        let Some(server) = sftp_server() else { return };
         let root = scratch("replace");
         let remote = root.join("remote");
         let local = root.join("local");
@@ -2364,9 +2379,7 @@ mod tests {
             std::fs::set_permissions(remote.join("huge.bin"), mode).unwrap();
         }
         std::fs::write(local.join("huge.bin"), vec![1u8; 64 * 1024 * 1024]).unwrap();
-        let Some(mut browser) = local_browser(&remote) else {
-            return;
-        };
+        let mut browser = local_browser(&server, &remote);
         let folder = browser.path.clone();
 
         browser.upload(vec![local.join("huge.bin")], &folder, true);
@@ -2467,11 +2480,10 @@ mod tests {
 
     #[test]
     fn edits_upload_each_save_and_stop_at_changes_on_the_server() {
+        let Some(server) = sftp_server() else { return };
         let root = scratch("edit");
         std::fs::write(root.join("notes.txt"), "one").unwrap();
-        let Some(mut browser) = local_browser(&root) else {
-            return;
-        };
+        let mut browser = local_browser(&server, &root);
         browser.edit("notes.txt", NO_EDITOR);
         let edit = settled(&mut browser, "the copy");
         assert_eq!(edit.state, EditState::Open);
@@ -2607,13 +2619,12 @@ mod tests {
     #[test]
     fn a_failed_upload_keeps_the_changes_for_a_retry_after_reconnecting() {
         use std::os::unix::fs::PermissionsExt;
+        let Some(server) = sftp_server() else { return };
         let root = scratch("edit-fail");
         let remote = root.join("remote");
         std::fs::create_dir_all(&remote).unwrap();
         std::fs::write(remote.join("app.conf"), "port = 80").unwrap();
-        let Some(mut browser) = local_browser(&remote) else {
-            return;
-        };
+        let mut browser = local_browser(&server, &remote);
         browser.edit("app.conf", NO_EDITOR);
         let local = settled(&mut browser, "the copy").local.clone();
 
@@ -2644,7 +2655,7 @@ mod tests {
         let edits = browser.take_edits();
         drop(browser);
         assert!(local.exists(), "an unsaved copy outlives its browser");
-        let mut browser = local_browser(&remote).unwrap();
+        let mut browser = local_browser(&server, &remote);
         browser.adopt_edits(edits);
         let id = browser.edits[0].id;
         browser.retry_edit(id, false);
@@ -2675,12 +2686,11 @@ mod tests {
 
     #[test]
     fn edits_notice_changes_that_keep_the_size_and_time() {
+        let Some(server) = sftp_server() else { return };
         let root = scratch("edit-same");
         let file = root.join("token.txt");
         std::fs::write(&file, "aaaa").unwrap();
-        let Some(mut browser) = local_browser(&root) else {
-            return;
-        };
+        let mut browser = local_browser(&server, &root);
         browser.edit("token.txt", NO_EDITOR);
         let local = settled(&mut browser, "the copy").local.clone();
         // Someone saves the same number of bytes and puts the old time back.
@@ -2704,14 +2714,13 @@ mod tests {
     #[test]
     fn a_save_on_the_server_during_an_upload_is_not_overwritten() {
         use std::io::Write;
+        let Some(server) = sftp_server() else { return };
         let root = scratch("edit-race");
         let remote = root.join("remote");
         std::fs::create_dir_all(&remote).unwrap();
         let file = remote.join("data.txt");
         std::fs::write(&file, "original").unwrap();
-        let Some(mut browser) = local_browser(&remote) else {
-            return;
-        };
+        let mut browser = local_browser(&server, &remote);
         browser.edit("data.txt", NO_EDITOR);
         let copy = settled(&mut browser, "the copy").local.clone();
         let pipe = root.join("pipe");
@@ -2748,13 +2757,12 @@ mod tests {
 
     #[test]
     fn saves_while_disconnected_or_not_yet_seen_keep_the_copy() {
+        let Some(server) = sftp_server() else { return };
         let root = scratch("edit-offline");
         std::fs::write(root.join("a.txt"), "a").unwrap();
         std::fs::write(root.join("b.txt"), "b").unwrap();
         std::fs::write(root.join("c.txt"), "c").unwrap();
-        let Some(mut browser) = local_browser(&root) else {
-            return;
-        };
+        let mut browser = local_browser(&server, &root);
         browser.edit("a.txt", NO_EDITOR);
         browser.edit("b.txt", NO_EDITOR);
         browser.edit("c.txt", NO_EDITOR);
@@ -2809,6 +2817,7 @@ mod tests {
     #[test]
     fn edits_are_not_written_over_in_place() {
         use std::os::unix::fs::PermissionsExt;
+        let Some(server) = sftp_server() else { return };
         let root = scratch("edit-in-place");
         let remote = root.join("remote");
         let local = root.join("local");
@@ -2816,9 +2825,7 @@ mod tests {
         std::fs::create_dir_all(&local).unwrap();
         let file = remote.join("app.conf");
         std::fs::write(&file, "port = 80").unwrap();
-        let Some(mut browser) = local_browser(&remote) else {
-            return;
-        };
+        let mut browser = local_browser(&server, &remote);
         browser.edit("app.conf", NO_EDITOR);
         let copy = settled(&mut browser, "the copy").local.clone();
         let mode = |m| std::fs::Permissions::from_mode(m);

@@ -418,13 +418,19 @@ async fn upload_file(
         ))
     };
     let mut source = tokio::fs::File::open(local).await.map_err(|e| fail(&e))?;
+    let mut send = async |mut target: File| {
+        let mut hash = DefaultHasher::new();
+        copy(&mut source, &mut target, cancel, progress, &mut hash).await?;
+        target.shutdown().await.map_err(|e| fail(&e))?;
+        Ok(hash.finish())
+    };
     let meta = match session.metadata(remote).await {
         Ok(meta) => meta,
         // A new file is created exclusively, so one that appeared meanwhile is never
         // replaced, and only what this upload created is removed if it fails.
         Err(SftpError::Status(s)) if s.status_code == StatusCode::NoSuchFile => {
             let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
-            let mut target = match session.open_with_flags(remote, flags).await {
+            let target = match session.open_with_flags(remote, flags).await {
                 Ok(target) => target,
                 Err(e) => {
                     if exists(session, remote).await.unwrap_or(false) {
@@ -433,17 +439,12 @@ async fn upload_file(
                     return Err(fail(&describe(e)));
                 }
             };
-            let mut hash = DefaultHasher::new();
-            let copied = match copy(&mut source, &mut target, cancel, progress, &mut hash).await {
-                Ok(()) => target.shutdown().await.map_err(|e| fail(&e)),
-                Err(e) => Err(e),
-            };
+            let copied = send(target).await;
             if copied.is_err() {
                 // Leave no partial file behind.
-                drop(target);
                 let _ = session.remove_file(remote).await;
             }
-            return copied.map(|()| hash.finish());
+            return copied;
         }
         Err(e) => return Err(fail(&describe(e))),
     };
@@ -459,39 +460,34 @@ async fn upload_file(
         .canonicalize(remote)
         .await
         .unwrap_or_else(|_| remote.into());
-    if let Some((temp, mut target)) = stage(session, &real).await {
-        let mut hash = DefaultHasher::new();
-        let mut copied = match copy(&mut source, &mut target, cancel, progress, &mut hash).await {
-            Ok(()) => target.shutdown().await.map_err(|e| fail(&e)),
-            Err(e) => Err(e),
-        };
-        drop(target);
-        // Someone may have saved the file while it uploaded.
-        if copied.is_ok()
-            && let Some(expected) = unchanged
-        {
-            copied = still(session, &real, expected, true, cancel).await;
+    if let Some((temp, target)) = stage(session, &real).await {
+        let staged = async {
+            let hash = send(target).await?;
+            // Someone may have saved the file while it uploaded.
+            if let Some(expected) = unchanged {
+                still(session, &real, expected, true, cancel).await?;
+            }
+            // The staged file is private until it takes the original's place, and then has
+            // its permissions; without them it does not take it.
+            if let Some(mode) = meta.permissions {
+                let permissions = Metadata {
+                    permissions: Some(mode & 0o7777),
+                    ..Metadata::empty()
+                };
+                session
+                    .set_metadata(temp.clone(), permissions)
+                    .await
+                    .map_err(|e| fail(&format!("Cannot set its permissions: {}", describe(e))))?;
+            }
+            Ok(hash)
         }
-        // The staged file is private until it takes the original's place, and then has
-        // its permissions; without them it does not take it.
-        if copied.is_ok()
-            && let Some(mode) = meta.permissions
-        {
-            let permissions = Metadata {
-                permissions: Some(mode & 0o7777),
-                ..Metadata::empty()
-            };
-            copied = session
-                .set_metadata(temp.clone(), permissions)
-                .await
-                .map_err(|e| fail(&format!("Cannot set its permissions: {}", describe(e))));
-        }
-        if copied.is_ok() {
-            copied = replace(session, &temp, &real).await.map_err(|e| fail(&e));
+        .await;
+        if staged.is_ok() {
+            replace(session, &temp, &real).await.map_err(|e| fail(&e))?;
         } else {
             let _ = session.remove_file(temp).await;
         }
-        return copied.map(|()| hash.finish());
+        return staged;
     }
     // A folder that takes no new files may still let its files be overwritten in place,
     // though an interrupted upload then leaves the file half written, so only when asked.
@@ -503,17 +499,12 @@ async fn upload_file(
     if let Some(expected) = unchanged {
         still(session, remote, expected, true, cancel).await?;
     }
-    let mut hash = DefaultHasher::new();
-    let mut target = session
+    let target = session
         .open_with_flags(remote, OpenFlags::TRUNCATE | OpenFlags::WRITE)
         .await
         .map_err(|e| fail(&describe(e)))?;
     // The file was there before, so a failure leaves it as far as it got, never removed.
-    match copy(&mut source, &mut target, cancel, progress, &mut hash).await {
-        Ok(()) => target.shutdown().await.map_err(|e| fail(&e))?,
-        Err(e) => return Err(e),
-    }
-    Ok(hash.finish())
+    send(target).await
 }
 
 /// Creates a new file beside `path`, readable only by its owner, to write its replacement
