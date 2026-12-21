@@ -289,8 +289,8 @@ mod tests {
         let Some(Update::Full(image)) = frame.take() else {
             panic!("expected a full picture");
         };
-        assert_eq!(image.size, [4, 3]);
-        assert!(image.pixels.iter().all(|p| *p == Color32::BLACK));
+        assert_eq!(image.resolution(), [4, 3]);
+        assert!(image.pixels().iter().all(|p| *p == Color32::BLACK));
         assert_eq!(frame.take(), None, "taken");
     }
 
@@ -322,10 +322,10 @@ mod tests {
             panic!("expected a partial update");
         };
         assert_eq!(at, [1, 1]);
-        assert_eq!(image.size, [5, 4], "the union of both regions");
+        assert_eq!(image.resolution(), [5, 4], "the union of both regions");
         // The gap between the regions keeps its old pixels.
-        assert_eq!(image.pixels[0], Color32::from_rgb(200, 200, 200));
-        assert_eq!(image.pixels[5 + 4], Color32::BLACK);
+        assert_eq!(image.pixels()[0], Color32::from_rgb(200, 200, 200));
+        assert_eq!(image.pixels()[5 + 4], Color32::BLACK);
         assert_eq!(frame.take(), None);
     }
 
@@ -348,9 +348,9 @@ mod tests {
         let Some(Update::Partial(at, image)) = frame.take() else {
             panic!("expected a partial update");
         };
-        assert_eq!((at, image.size), ([1, 0], [1, 2]));
-        assert_eq!(image.pixels[0], Color32::from_rgb(10, 20, 30));
-        assert_eq!(image.pixels[0].a(), 255);
+        assert_eq!((at, image.resolution()), ([1, 0], [1, 2]));
+        assert_eq!(image.pixels()[0], Color32::from_rgb(10, 20, 30));
+        assert_eq!(image.pixels()[0].a(), 255);
     }
 
     #[test]
@@ -367,7 +367,7 @@ mod tests {
             },
         );
         frame.resize(6, 2);
-        assert!(matches!(frame.take(), Some(Update::Full(image)) if image.size == [6, 2]));
+        assert!(matches!(frame.take(), Some(Update::Full(image)) if image.resolution() == [6, 2]));
         // A short or empty source is ignored rather than read out of bounds.
         frame.copy(
             &[0; 8],

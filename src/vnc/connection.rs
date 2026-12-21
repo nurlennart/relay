@@ -586,7 +586,7 @@ mod tests {
         let Some(crate::frame::Update::Full(image)) = update else {
             panic!("expected the first picture");
         };
-        assert_eq!(image.pixels[1], egui::Color32::from_rgb(255, 0, 0));
+        assert_eq!(image.pixels()[1], egui::Color32::from_rgb(255, 0, 0));
         worker.send(Command::Input(vec![Input::Key {
             down: true,
             keysym: 0x61,
@@ -703,23 +703,24 @@ mod tests {
         eprintln!("connected, mac: {mac}");
         // Updates arrive until something other than black shows.
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        let mut picture: Option<egui::ColorImage> = None;
-        loop {
-            match worker.frame.lock().unwrap().take() {
-                Some(crate::frame::Update::Full(image)) => picture = Some(image),
-                Some(crate::frame::Update::Partial([x, y], image)) => {
-                    let whole = picture.as_mut().expect("a full picture first");
-                    for row in 0..image.size[1] {
-                        for column in 0..image.size[0] {
-                            whole.pixels[(y + row) * whole.size[0] + x + column] =
-                                image.pixels[row * image.size[0] + column];
-                        }
+        let apply = |picture: &mut Option<egui::ColorImage>, update| match update {
+            crate::frame::Update::Full(image) => *picture = Some(image),
+            crate::frame::Update::Partial([x, y], image) => {
+                let whole = picture.as_mut().expect("a full picture first");
+                for row in 0..image.height() {
+                    for column in 0..image.width() {
+                        whole[(x + column, y + row)] = image[(column, row)];
                     }
                 }
-                None => {}
+            }
+        };
+        let mut picture = None;
+        loop {
+            if let Some(update) = worker.frame.lock().unwrap().take() {
+                apply(&mut picture, update);
             }
             if (picture.as_ref())
-                .is_some_and(|p| p.pixels.iter().any(|c| *c != egui::Color32::BLACK))
+                .is_some_and(|p| p.pixels().iter().any(|c| *c != egui::Color32::BLACK))
             {
                 break;
             }
@@ -731,22 +732,15 @@ mod tests {
         }
         // Let the first updates settle, then keep the picture for comparing encodings.
         std::thread::sleep(Duration::from_secs(1));
-        let mut picture = picture.unwrap();
         while let Some(update) = worker.frame.lock().unwrap().take() {
-            if let crate::frame::Update::Partial([x, y], image) = update {
-                for row in 0..image.size[1] {
-                    for column in 0..image.size[0] {
-                        picture.pixels[(y + row) * picture.size[0] + x + column] =
-                            image.pixels[row * image.size[0] + column];
-                    }
-                }
-            }
+            apply(&mut picture, update);
         }
-        let size = picture.size;
+        let picture = picture.unwrap();
+        let size = picture.resolution();
         eprintln!("picture {size:?}");
         if let Ok(path) = std::env::var("RELAY_TEST_VNC_DUMP") {
             let mut ppm = format!("P6 {} {} 255\n", size[0], size[1]).into_bytes();
-            for p in &picture.pixels {
+            for p in picture.pixels() {
                 ppm.extend([p.r(), p.g(), p.b()]);
             }
             std::fs::write(path, ppm).unwrap();
@@ -783,7 +777,7 @@ mod tests {
                 assert!(!matches!(event, Event::Ended(_) | Event::Reconnecting));
             }
             if let Some(crate::frame::Update::Full(image)) = worker.frame.lock().unwrap().take() {
-                eprintln!("new picture {:?}", image.size);
+                eprintln!("new picture {:?}", image.resolution());
             }
             let mut pointer = worker.pointer.lock().unwrap();
             if std::mem::take(&mut pointer.changed) {
